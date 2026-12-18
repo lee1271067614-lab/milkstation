@@ -31,7 +31,7 @@
 */
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from '../lib/RoundedBoxGeometry.js';
-import { FEEL } from './config.js';
+import { FEEL, IS_TOUCH } from './config.js';
 import { mergeGeometries } from '../lib/utils/BufferGeometryUtils.js';
 
 /* ============================================================
@@ -563,9 +563,12 @@ export function buildWorld() {
   });
   /* ⚠️ 必须在 placeCovers 之前定义：placeCovers 依赖它决定圆柱段数，
      而 placeCovers 在文件里出现得比 art pass 早。放后面会直接抛
-     `Cannot access LOW_SPEC before initialization`（已栽过一次）。 */
-  const LOW_SPEC = (typeof navigator !== 'undefined') &&
-    ((('ontouchstart' in window) || navigator.maxTouchPoints > 0));
+     `Cannot access LOW_SPEC before initialization`（已栽过一次）。
+     ⚠️ 2026-12-19：原来这里自己重判了一遍 `ontouchstart / maxTouchPoints`，
+     绕过了 config.js 的 IS_TOUCH —— 于是即使 ?ui=desktop 强制键鼠，
+     世界几何仍然按手机档降级（圆柱段数砍半、背面剔除、浮尘 720→240）。
+     桌面版必须读 IS_TOUCH 这个唯一真值。 */
+  const LOW_SPEC = IS_TOUCH;
   const MATS = { floor: matFloor, wall: matWall, ceil: matCeil, cover: matCover, crate: matCrate, deck: matDeck, tank: matTank, steel: matSteel, belt: matBelt, neon: matNeon, amber: matAmber, cool: matCool, pallet: matPallet, rack: matRack };
 
   /* ---------- 批处理 ---------- */
@@ -1343,8 +1346,10 @@ export function buildWorld() {
   const key = new THREE.DirectionalLight(0xdceaff, 3.2);
   key.position.set(24, 40, 20);
   key.castShadow = true;
-  /* 手机上的阴影贴图别开 2048：中低端机每帧多算一遍 2048² 的深度图是压垮帧率的第一根稻草 */
-  const shadowSize = (typeof navigator !== 'undefined' && (('ontouchstart' in window) || navigator.maxTouchPoints > 0)) ? 1024 : 2048;
+  /* 手机上的阴影贴图别开 2048：中低端机每帧多算一遍 2048² 的深度图是压垮帧率的第一根稻草。
+     ⚠️ 2026-12-19：原来这里自己重判了一遍触摸（绕过了 IS_TOUCH），
+     触摸屏笔记本上桌面浏览器也被降成 1024。改读 IS_TOUCH 唯一真值。 */
+  const shadowSize = IS_TOUCH ? 1024 : 2048;
   key.shadow.mapSize.set(shadowSize, shadowSize);
   /* 阴影相机要罩住 120×80：x 向 ±62、z 向 ±42（按最大边一刀切会白白浪费
      z 方向的精度）。代价是 2048 贴图摊到 124 m → 6 cm/texel（原来 2.9 cm），

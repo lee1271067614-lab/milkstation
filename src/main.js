@@ -2113,6 +2113,14 @@ function syncPanel() {
       b.classList.toggle('on', b.dataset.q === (SETTINGS.quality || 'auto'));
     });
   }
+  /* 操作方式（键鼠 / 触屏）：触摸屏笔记本自动识别会判成手机，
+     这里给一个手动兜底。选了之后需要重载才生效（IS_TOUCH 是模块加载时算的常量）。 */
+  const ums = document.getElementById('uiModeSeg');
+  if (ums) {
+    ums.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.ui === (SETTINGS.uiMode || 'auto'));
+    });
+  }
   applyCrosshairHue(SETTINGS.crosshairHue);
   /* 注意：这里**不要** renderBindList()。键位列表有 11 行、每行两次 innerHTML，
      重建一次就是几十次 DOM 操作。以前它挂在 syncPanel 里，而灵敏度/ADS 滑块的
@@ -2301,6 +2309,19 @@ if (qualitySeg) qualitySeg.addEventListener('click', (e) => {
   saveSettings();
   syncPanel();
   hud.toast('画质：' + (b.textContent || ''), 1200);
+});
+
+/* 操作方式（键鼠 / 触屏）：IS_TOUCH 是 config.js 模块加载时算出的常量，
+   改设置后必须重载页面才生效 —— 所以这里明确告诉用户「刷新后生效」，
+   不做假动作（假装切了但 UI 没变，比不切更让人困惑）。 */
+const uiModeSeg = document.getElementById('uiModeSeg');
+if (uiModeSeg) uiModeSeg.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b || !b.dataset.ui) return;
+  SETTINGS.uiMode = b.dataset.ui;
+  saveSettings();
+  syncPanel();
+  hud.toast('操作方式：' + (b.textContent || '') + ' —— 刷新页面后生效', 2400);
 });
 
 /* 面板打开时按 Esc 关闭 */

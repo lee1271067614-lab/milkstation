@@ -115,6 +115,7 @@ const DEFAULTS = {
   fov: 0,                  // 0 = 按屏幕比例自适应（16:9→60°，19.5:9→70°）
   adsMode: 'toggle',       // 'toggle' 点一下开镜 | 'hold' 按住开镜
   quality: 'auto',         // 'auto' | 'high' | 'low'：auto = 触屏走低、桌面走高
+  uiMode: 'auto',          // 'auto' | 'desktop' | 'touch'：操作方式，auto = 按指针能力自动识别
   /* 开局选项（用户 2026-11-10：开始前要能选难度；同一天还报了"无法选择枪械"） */
   difficulty: 'normal',    // 'easy' | 'normal' | 'hard'
   starterWeapon: 'rifle',  // 'rifle' | 'pistol'
@@ -175,6 +176,7 @@ export function resetSettings() {
     fov: DEFAULTS.fov,
     adsMode: DEFAULTS.adsMode,
     quality: DEFAULTS.quality,
+    uiMode: DEFAULTS.uiMode,
     sprintMode: DEFAULTS.sprintMode,
     crouchMode: DEFAULTS.crouchMode,
     disableRightClick: DEFAULTS.disableRightClick,
@@ -186,15 +188,45 @@ export function resetSettings() {
 applySettings();
 
 /* 桌面 / 触屏判定。
-   注意：带触摸屏的 Windows 笔记本上，浏览器同样有 ontouchstart / maxTouchPoints>0，
-   于是桌面 Chrome 会被误判成手机，整套 UI 变成摇杆 + 开火键。所以允许 URL 覆盖：
-   index.html?ui=desktop 强制键鼠模式，index.html?ui=touch 强制触屏模式。 */
+   优先级：URL 参数 > 设置面板存的「操作方式」> 自动识别。
+
+   ⚠️ 自动识别的坑（2026-12-19 用户报「电脑上打开显示的是手机版模型」）：
+   老判据是 `('ontouchstart' in window) || navigator.maxTouchPoints > 0`，
+   而**带触摸屏的 Windows 笔记本两个条件都成立**（实测 maxTouchPoints=10，
+   系统里有 I2C HID 触摸设备），于是桌面浏览器被当成手机：
+   摇杆 UI + FOV 50 + 像素比 1.5 + 奶蛙材质退回 MeshStandard（没糖霜感）
+   + 世界几何整体降级成 LOW_SPEC。
+
+   现在改用 CSS Media Query 的**指针能力**来判，这才是「有没有鼠标」的准信号：
+     pointer: fine    → 有鼠标（触摸屏笔记本插着鼠标时也是 fine）
+     pointer: coarse  → 只有手指（手机）
+     hover: hover     → 有悬停（手机没有）
+   手机：fine=false / coarse=true / hover=false → 触屏
+   触摸屏笔记本：fine=true / hover=true → 桌面（这才是我们要的）
+
+   允许 URL 覆盖（给 QA 和特殊情况用）：
+   index.html?ui=desktop 强制键鼠，index.html?ui=touch 强制触屏。 */
+function detectTouchMode() {
+  try {
+    /* 有悬停 = 有鼠标类指针 = 桌面。Windows 笔记本的触摸板也算，
+       所以「带触摸屏的笔记本 + 鼠标」→ desktop，正是 2026-12-19 要的结果。 */
+    if (matchMedia('(hover: hover)').matches) return false;
+    /* 没悬停但指针粗 = 只有手指 = 手机/平板 */
+    if (matchMedia('(pointer: coarse)').matches) return true;
+    if (matchMedia('(pointer: fine)').matches) return false;
+  } catch (e) { /* 老浏览器没有 matchMedia，往下走兜底 */ }
+  return ('ontouchstart' in window) && navigator.maxTouchPoints > 0;
+}
+
 export const IS_TOUCH = (() => {
   let q = '';
   try { q = (new URLSearchParams(location.search).get('ui') || '').toLowerCase(); } catch (e) { q = ''; }
   if (q === 'desktop') return false;
   if (q === 'touch' || q === 'mobile') return true;
-  return ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+  const mode = String(SETTINGS.uiMode || 'auto').toLowerCase();
+  if (mode === 'desktop') return false;
+  if (mode === 'touch' || mode === 'mobile') return true;
+  return detectTouchMode();
 })();
 
 /* 键位显示名 */
