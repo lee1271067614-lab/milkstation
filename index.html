@@ -1,0 +1,841 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>奶站 · 手感测试场 · b1109</title>
+<!-- 空 favicon：不写这一行浏览器会去要 /favicon.ico，控制台永远挂两条 404，
+     实测时"零报错"这条验收线就没法用了。 -->
+<link rel="icon" href="data:,">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden; background: #07090b;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  /* ---------- HUD：全部 DOM，原生分辨率，永远清晰 ---------- */
+  #hud { position: absolute; inset: 0; pointer-events: none; }
+
+  /* 准星：四根线 + 中心点，靠 transform 张开 */
+  #crosshair { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; transform: translate(-50%, -50%); }
+  #crosshair i {
+    position: absolute; background: #e7dcc4; box-shadow: 0 0 2px rgba(0,0,0,.9);
+    display: block;
+  }
+  #crosshair i.up    { left: 50%; top: 50%; width: 2px; height: 7px; }
+  #crosshair i.down  { left: 50%; top: 50%; width: 2px; height: 7px; }
+  #crosshair i.left  { top: 50%; left: 50%; width: 7px; height: 2px; }
+  #crosshair i.right { top: 50%; left: 50%; width: 7px; height: 2px; }
+  #crosshair i.dot   { left: 50%; top: 50%; width: 2px; height: 2px; transform: translate(-50%,-50%); background: #ffb13b; }
+
+  /* 命中标记 */
+  #hitmarker {
+    position: absolute; left: 50%; top: 50%; width: 26px; height: 26px;
+    transform: translate(-50%,-50%) rotate(45deg); opacity: 0;
+    transition: opacity .06s linear;
+  }
+  #hitmarker.on { opacity: 1; }
+  #hitmarker i { position: absolute; background: #fff8e6; box-shadow: 0 0 3px rgba(0,0,0,.8); }
+  #hitmarker i:nth-child(1) { left: 0; top: 50%; width: 10px; height: 2px; }
+  #hitmarker i:nth-child(2) { right: 0; top: 50%; width: 10px; height: 2px; }
+  #hitmarker i:nth-child(3) { top: 0; left: 50%; width: 2px; height: 10px; }
+  #hitmarker i:nth-child(4) { bottom: 0; left: 50%; width: 2px; height: 10px; }
+  #hitmarker.kill i { background: #e04b3a; }
+
+  /* 左下：弹药 */
+  #ammo {
+    position: absolute; left: 22px; bottom: 20px; color: #e7dcc4;
+    text-shadow: 0 2px 6px rgba(0,0,0,.9); letter-spacing: .04em;
+  }
+  #ammo .mag { font-size: 34px; font-weight: 900; line-height: 1; }
+  #ammo .res { font-size: 15px; opacity: .62; margin-left: 4px; }
+  #ammo .lbl { font-size: 10px; letter-spacing: .18em; opacity: .5; margin-top: 3px; }
+  #ammo.reloading .mag { color: #ffb13b; }
+
+  /* 右下：状态 */
+  #state {
+    position: absolute; right: 22px; bottom: 20px; text-align: right;
+    color: #e7dcc4; font-size: 11px; opacity: .55; line-height: 1.6;
+    text-shadow: 0 2px 6px rgba(0,0,0,.9);
+  }
+
+  /* 顶部：提示 */
+  #toast {
+    position: absolute; left: 50%; top: 16%; transform: translateX(-50%);
+    color: #fff8e6; font-size: 13px; letter-spacing: .06em;
+    background: rgba(7,9,11,.72); padding: 7px 16px; border-radius: 7px;
+    border: 1px solid rgba(231,220,196,.16); opacity: 0; transition: opacity .2s;
+    white-space: nowrap;
+  }
+  #toast.on { opacity: 1; }
+
+  /* 受击/开火时的边缘暗角脉冲 */
+  #vignette {
+    position: absolute; inset: 0; pointer-events: none; opacity: 0;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 52%, rgba(6,10,14,.72) 100%);
+    transition: opacity .16s ease-out;
+  }
+
+  /* 受击方向指示：准星外圈的红色弧，朝子弹来源方向转 */
+  /* 受击方向弧：容器必须铺满整屏。220×220 的小盒子居中时，
+     弧转到侧面会落在画面中间偏右，看起来像墙上一块红光，而不是"子弹从这个方向来"。 */
+  #dmgDir {
+    position: absolute; inset: 0; pointer-events: none; opacity: 0;
+    transition: opacity .45s ease-out;
+  }
+  #dmgDir i {
+    position: absolute; left: 50%; top: 14px; width: 150px; height: 5px; margin-left: -75px;
+    border-radius: 50%;
+    background: linear-gradient(90deg, rgba(224,75,58,0), rgba(255,86,64,.95), rgba(224,75,58,0));
+    box-shadow: 0 0 12px rgba(255,80,60,.7);
+  }
+
+  /* 失焦暂停遮罩：切出窗口时自动暂停并交还鼠标。
+     不弹提示、不解释原因 —— 玩家只需要知道"游戏停住了，点一下继续"。 */
+  #pauseMask {
+    position: absolute; inset: 0; display: none;
+    align-items: center; justify-content: center; flex-direction: column; gap: 10px;
+    background: rgba(6, 9, 12, .78); backdrop-filter: blur(4px);
+    z-index: 40; pointer-events: auto; cursor: pointer;
+  }
+  #pauseMask.on { display: flex; }
+  #pauseMask .t { font: 900 26px/1.2 system-ui, sans-serif; color: #e7dcc4; letter-spacing: .14em; }
+  #pauseMask .s { font: 500 13px/1.5 system-ui, sans-serif; color: rgba(231,220,196,.62); }
+
+  /* 交互进度条（拿核心 / 撤离读条） */
+  #ibox {
+    position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%);
+    width: 240px; display: none; flex-direction: column; align-items: center; gap: 6px;
+    pointer-events: none; z-index: 9;
+  }
+  #ibox.on { display: flex; }
+  #ibox .lbl {
+    font: 700 12px/1 var(--font, system-ui, sans-serif); letter-spacing: .12em;
+    color: #e7dcc4; text-shadow: 0 1px 4px #000;
+  }
+  #ibox .track {
+    width: 100%; height: 6px; border-radius: 3px;
+    background: rgba(231,220,196,.18); overflow: hidden;
+  }
+  #ibar {
+    height: 100%; width: 0%; border-radius: 3px;
+    background: linear-gradient(90deg, #f2c14e, #ffe9a8);
+    box-shadow: 0 0 10px rgba(242,193,78,.6);
+  }
+  #ibox.b-extract #ibar { background: linear-gradient(90deg, #4fd6e0, #b8fbff); box-shadow: 0 0 10px rgba(79,214,224,.6); }
+
+  /* 开始遮罩 */
+  #start {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: flex-start; gap: 18px;
+    background: radial-gradient(ellipse at center, rgba(10,16,22,.82) 0%, rgba(4,6,9,.96) 100%);
+    color: #e7dcc4; cursor: pointer; z-index: 10; text-align: center;
+    padding: 24px;
+    /* 手机横屏只有 ~390px 高：简报 + 难度 + 武器 + 开始键一定超出一屏，
+       不给滚动的话玩家会看不到"开始值班"（实测 844×390 时标题和按钮双双被裁）。 */
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  /* 矮屏（手机横屏）：优先保证"目标 + 选项 + 开始键"三样都看得见，故事文字让位 */
+  @media (max-height: 520px) {
+    #start { gap: 9px; padding: 10px 14px; }
+    #start h1 { font-size: 17px; }
+    #start .story { display: none; }
+    #start .obj { font-size: 11px; line-height: 1.72; margin-bottom: 6px; }
+    #start .keys { display: none; }
+    #start .picks { padding: 8px 12px; gap: 6px; }
+    #start .seg.big button { padding: 5px 12px; font-size: 12px; }
+    #start .pick-hint { min-height: 0; font-size: 10.5px; line-height: 1.5; }
+    #start .go { padding: 8px 24px; font-size: 12px; margin-top: 2px; }
+  }
+  #start h1 { font-size: clamp(20px, 4.4vw, 34px); letter-spacing: .1em; font-weight: 900; }
+  #start p  { font-size: clamp(11px, 1.7vw, 14px); opacity: .66; line-height: 2; letter-spacing: .04em; }
+  #start .key { display: inline-block; padding: 1px 7px; border: 1px solid rgba(231,220,196,.3);
+                 border-radius: 4px; margin: 0 2px; font-size: .92em; }
+  #start .go { margin-top: 6px; padding: 11px 34px; border: 2px solid #f2c14e; border-radius: 9px;
+               color: #f2c14e; font-weight: 900; letter-spacing: .12em; font-size: clamp(13px,2vw,16px);
+               /* 矮屏 + overflow-y:auto 时，"开始值班"很容易被滚出可视区 —— 钉在底部 */
+               position: sticky; bottom: 6px; background: rgba(8,12,16,.92); z-index: 2; }
+  #start.hide { display: none; }
+  /* 任务简报（用户 2026-11-10："新手第一次玩没有指引，不知道奶阀/核心/撤离点是什么"） */
+  #start .brief { max-width: min(620px, 92vw); }
+  #start .story { font-size: clamp(11px, 1.7vw, 13.5px); opacity: .78; line-height: 1.95;
+                  margin: 8px 0 12px; letter-spacing: .03em; }
+  #start .obj { list-style: none; margin: 0 0 10px; padding: 0;
+                font-size: clamp(11px, 1.6vw, 13px); line-height: 1.95; opacity: .82; text-align: left; }
+  #start .obj li { padding-left: 12px; position: relative; }
+  #start .obj li::before { content: '·'; position: absolute; left: 2px; color: #f2c14e; }
+  #start .obj b { color: #f2c14e; font-weight: 800; margin-right: 8px; }
+  #start .keys { font-size: clamp(10px, 1.5vw, 12px); opacity: .5; line-height: 2.1; }
+  #start .picks { display: flex; flex-direction: column; gap: 9px; align-items: center;
+                  padding: 12px 16px; border: 1px solid rgba(231,220,196,.14); border-radius: 12px;
+                  background: rgba(12,18,24,.55); }
+  #start .pick { display: flex; align-items: center; gap: 12px; }
+  #start .pick-t { font-size: 11px; letter-spacing: .2em; opacity: .5; min-width: 48px; text-align: right; }
+  #start .seg.big { flex: 0 0 auto; }
+  #start .seg.big button { padding: 7px 18px; font-size: 13px; letter-spacing: .06em; white-space: nowrap; }
+  #start .pick-hint { min-height: 2.6em; max-width: 520px; font-size: 11.5px; line-height: 1.7;
+                      opacity: .62; margin: 0; text-align: center; }
+
+  /* ---------- 设置面板 ---------- */
+  #settings { width: min(430px, 88vw); display: flex; flex-direction: column; gap: 13px; margin: 4px 0 2px; }
+  #settings .row { display: flex; align-items: center; gap: 12px; font-size: 12px; }
+  #settings .row > span { flex: 0 0 84px; text-align: right; opacity: .72; letter-spacing: .05em; }
+  #settings .row > b { flex: 0 0 52px; font-size: 12px; color: #f2c14e; text-align: left; font-variant-numeric: tabular-nums; }
+  #settings input[type=range] {
+    flex: 1; -webkit-appearance: none; appearance: none; height: 3px; border-radius: 3px;
+    background: rgba(231,220,196,.24); outline: none;
+  }
+  #settings input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 17px; height: 17px; border-radius: 50%;
+    background: #f2c14e; border: 2px solid #0b1116; cursor: pointer;
+  }
+  #settings input[type=range]::-moz-range-thumb {
+    width: 15px; height: 15px; border-radius: 50%; background: #f2c14e; border: 2px solid #0b1116; cursor: pointer;
+  }
+
+  /* ---------- 设置按钮与面板 ---------- */
+  #btnSettings {
+    position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right));
+    width: 42px; height: 42px; border-radius: 50%; z-index: 30;
+    border: 2px solid rgba(231,220,196,.34); background: rgba(7,9,11,.62);
+    color: #e7dcc4; font-size: 19px; cursor: pointer; pointer-events: auto;
+    display: flex; align-items: center; justify-content: center; line-height: 1;
+  }
+  #btnSettings:active { background: rgba(231,220,196,.22); }
+
+  #panel {
+    position: absolute; inset: 0; z-index: 50; display: none;
+    background: rgba(4,6,9,.93); overflow-y: auto; padding: 22px 16px 34px;
+    -webkit-overflow-scrolling: touch;
+  }
+  #panel.on { display: block; }
+  .panel-inner { width: min(560px, 100%); margin: 0 auto; color: #e7dcc4; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .panel-head h2 { font-size: 17px; letter-spacing: .14em; font-weight: 900; }
+  #btnClose {
+    padding: 7px 20px; border-radius: 8px; border: 2px solid #f2c14e;
+    background: transparent; color: #f2c14e; font-weight: 900; font-size: 13px;
+    letter-spacing: .1em; cursor: pointer;
+  }
+  .pgroup { border-top: 1px solid rgba(231,220,196,.13); padding: 14px 0 4px; }
+  .pgroup-title { font-size: 11px; letter-spacing: .18em; opacity: .5; margin-bottom: 12px; }
+  .phint { margin-left: 10px; opacity: .6; letter-spacing: 0; }
+  .prow { display: flex; align-items: center; gap: 12px; font-size: 12.5px; margin-bottom: 13px; }
+  .prow > span { flex: 0 0 96px; text-align: right; opacity: .74; }
+  .prow > b { flex: 0 0 78px; color: #f2c14e; font-variant-numeric: tabular-nums; font-size: 12px; }
+  /* 准星色调的实时色块：色相角（42°）对人没有意义，先给一块颜色再给数字 */
+  .swatch {
+    flex: 0 0 16px; width: 16px; height: 16px; border-radius: 4px;
+    border: 1px solid rgba(255,255,255,.28); background: #f2c14e;
+  }
+  .prow input[type=range] {
+    flex: 1; -webkit-appearance: none; appearance: none; height: 3px; border-radius: 3px;
+    background: rgba(231,220,196,.24); outline: none;
+  }
+  .prow input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 17px; height: 17px; border-radius: 50%;
+    background: #f2c14e; border: 2px solid #0b1116; cursor: pointer;
+  }
+  .prow input[type=range]::-moz-range-thumb {
+    width: 15px; height: 15px; border-radius: 50%; background: #f2c14e; border: 2px solid #0b1116;
+  }
+  .seg { display: flex; gap: 8px; flex: 1; }
+  .seg button {
+    flex: 1; padding: 7px 10px; border-radius: 7px; font-size: 12px; cursor: pointer;
+    border: 1px solid rgba(231,220,196,.28); background: transparent; color: #e7dcc4;
+  }
+  .seg button.on { background: rgba(242,193,78,.2); border-color: #f2c14e; color: #f2c14e; font-weight: 900; }
+
+  /* 单按钮（进入布局编辑 / 恢复默认布局）：以前没有样式，直接露浏览器默认的白底黑字 */
+  .segbtn {
+    padding: 7px 14px; border-radius: 7px; font-size: 12px; cursor: pointer;
+    border: 1px solid rgba(231,220,196,.28); background: rgba(231,220,196,.06); color: #e7dcc4;
+  }
+  .segbtn:hover { border-color: rgba(242,193,78,.7); color: #f2c14e; }
+  .segbtn.ghost { background: transparent; opacity: .82; }
+
+  .bindlist { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; }
+  .bindrow {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 11px; border-radius: 8px; background: rgba(231,220,196,.06);
+    font-size: 12px; cursor: pointer; border: 1px solid transparent;
+  }
+  .bindrow:hover { background: rgba(231,220,196,.1); }
+  .bindrow.listening { border-color: #f2c14e; background: rgba(242,193,78,.14); }
+  .bindrow .k { font-family: ui-monospace, monospace; color: #f2c14e; font-weight: 700; }
+  .bindrow.listening .k { color: #fff; }
+  .panel-actions { margin-top: 18px; display: flex; gap: 10px; }
+  .panel-actions .ghost {
+    padding: 8px 18px; border-radius: 8px; font-size: 12px; cursor: pointer;
+    border: 1px solid rgba(231,220,196,.3); background: transparent; color: rgba(231,220,196,.8);
+  }
+  .panel-foot { margin-top: 18px; font-size: 11px; line-height: 1.8; opacity: .42; }
+
+  /* 中央大字提示（停电/波次事件）：toast 太轻，玩家在打枪时看不到。
+     位置压在画面中上部、不挡准星，0.25s 淡入、默认 2.4s 后淡出。 */
+  #bigNotice {
+    position: absolute; left: 50%; top: 33%; transform: translate(-50%, -50%) scale(.94);
+    font: 900 clamp(19px, 4.0vw, 32px)/1.2 system-ui, sans-serif;
+    letter-spacing: .18em; color: #ffd08a; text-align: center;
+    text-shadow: 0 0 20px rgba(255,150,50,.55), 0 2px 8px rgba(0,0,0,.95);
+    opacity: 0; pointer-events: none; transition: opacity .25s ease, transform .25s ease;
+    white-space: nowrap; z-index: 25;
+  }
+  #bigNotice.on { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+
+  /* 触屏控件 */
+  #touch { position: absolute; inset: 0; pointer-events: none; display: none; }
+  #touch.on { display: block; }
+  #stick {
+    position: absolute; left: 26px; bottom: 96px; width: 120px; height: 120px;
+    border-radius: 50%; border: 2px solid rgba(231,220,196,.26);
+    background: rgba(7,9,11,.32); pointer-events: auto;
+  }
+  #stickKnob {
+    position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px;
+    border-radius: 50%; background: rgba(231,220,196,.42); border: 2px solid rgba(231,220,196,.7);
+  }
+  #btnFire {
+    position: absolute; right: 28px; bottom: 104px; width: 96px; height: 96px; border-radius: 50%;
+    border: 2px solid rgba(255,177,59,.75); background: rgba(255,177,59,.2);
+    color: #ffb13b; font-weight: 900; font-size: 15px; letter-spacing: .1em;
+    display: flex; align-items: center; justify-content: center; pointer-events: auto;
+  }
+  #btnFire.on { background: rgba(255,177,59,.42); }
+  #btnAds {
+    position: absolute; right: 138px; bottom: 176px; width: 66px; height: 66px; border-radius: 50%;
+    border: 2px solid rgba(231,220,196,.4); background: rgba(7,9,11,.4);
+    color: #e7dcc4; font-weight: 900; font-size: 12px;
+    display: flex; align-items: center; justify-content: center; pointer-events: auto;
+  }
+  #btnReload {
+    position: absolute; right: 28px; bottom: 218px; width: 62px; height: 62px; border-radius: 50%;
+    border: 2px solid rgba(231,220,196,.32); background: rgba(7,9,11,.4);
+    color: #e7dcc4; font-weight: 900; font-size: 12px;
+    display: flex; align-items: center; justify-content: center; pointer-events: auto;
+  }
+  #lookPad { position: absolute; inset: 0; pointer-events: auto; }
+  /* ---------- 手机端：彻底禁掉长按选中与系统菜单 ---------- */
+  *, *::before, *::after {
+    -webkit-user-select: none; -moz-user-select: none; -ms-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: rgba(0,0,0,0);
+    -webkit-user-drag: none;
+  }
+  img, canvas { pointer-events: none; -webkit-user-drag: none; }
+
+  /* ---------- 触屏控件：按横屏短边重排，绝不溢出 ---------- */
+  #stick {
+    left: max(18px, env(safe-area-inset-left));
+    bottom: max(52px, env(safe-area-inset-bottom));
+    width: min(112px, 26vh); height: min(112px, 26vh);
+  }
+  #stickKnob {
+    width: min(48px, 11vh); height: min(48px, 11vh);
+    margin: calc(min(48px, 11vh) / -2) 0 0 calc(min(48px, 11vh) / -2);
+  }
+  #btnFire {
+    right: max(20px, env(safe-area-inset-right));
+    bottom: max(56px, env(safe-area-inset-bottom));
+    width: min(92px, 22vh); height: min(92px, 22vh);
+    font-size: min(15px, 3.4vh);
+  }
+  #btnAds {
+    right: calc(max(20px, env(safe-area-inset-right)) + min(100px, 24vh));
+    bottom: max(60px, env(safe-area-inset-bottom));
+    width: min(62px, 15vh); height: min(62px, 15vh);
+    font-size: min(12px, 2.8vh);
+  }
+  #btnReload {
+    right: max(20px, env(safe-area-inset-right));
+    bottom: calc(max(56px, env(safe-area-inset-bottom)) + min(100px, 24vh));
+    width: min(58px, 14vh); height: min(58px, 14vh);
+    font-size: min(12px, 2.6vh);
+  }
+  #ammo { left: max(16px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); }
+  #state { right: max(16px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); }
+
+  /* ---------- 竖屏提示：FPS 必须横屏 ---------- */
+  /* ⚠️ 2026-11-10 修 BUG：竖屏提示原本是**全屏黑幕 + 最高 z-index(40)**，
+     直接把 #start(z10)、#touch、设置按钮全部盖住 —— 用户手机上"点不了任何按键、
+     连开始游戏都没反应"就是它。竖屏玩家不是敌人，不该被一块牌子锁死。
+     现在改成**顶部提示条**：不挡点击、背景半透明、看得见下面的按钮。 */
+  /* ⚠️ 2026-11-11 再降一层：z-index 40 会盖住 #btnSettings(30)。
+     虽然 pointer-events:none 理论上能穿透，但真实安卓上仍出现"点不动设置"，
+     干脆压到 5（低于 #start 的 10），从层叠上彻底排除。 */
+  #rotate {
+    position: absolute; left: 0; right: 0; top: 0; z-index: 5; display: none;
+    align-items: center; justify-content: center; flex-direction: row; gap: 10px;
+    background: linear-gradient(180deg, rgba(7,9,11,.92) 0%, rgba(7,9,11,.55) 70%, rgba(7,9,11,0) 100%);
+    color: #e7dcc4; text-align: center; padding: 8px 16px 14px;
+    pointer-events: none;
+  }
+  #rotate .ico { font-size: 18px; opacity: .85; }
+  #rotate .txt { font-size: 13px; letter-spacing: .08em; }
+  #rotate .sub { font-size: 11px; opacity: .5; }
+  @media (orientation: portrait) and (max-width: 1100px) {
+    #rotate { display: flex; }
+  }
+
+  /* ---------- 启动失败 / 加载缓慢提示（2026-11-11） ----------
+     玩家点了没反应时，最可能是 three.js(2.3MB) 或 glb 还没下载完，或某个模块 404。
+     以前表现为"整块遮罩点不动"，玩家只能重开。现在直接把原因写屏幕上。 */
+  #bootErr {
+    position: fixed; left: 8px; right: 8px; top: 8px; z-index: 999;
+    display: none; padding: 10px 14px; border-radius: 10px;
+    background: rgba(120, 24, 18, .95); border: 1px solid rgba(255, 120, 90, .55);
+    color: #ffe9e2; font-size: 12.5px; line-height: 1.5; letter-spacing: .02em;
+    cursor: pointer; word-break: break-all;
+  }
+  #bootErr.on { display: block; }
+
+  /* ========== 布局自定义（覆盖前面的固定定位） ========== */
+  #stick, #btnFire, #btnAds, #btnReload, #btnCrouch, #btnJump, #btnUse, #btnSprint {
+    left: 50%; top: 50%; right: auto; bottom: auto;
+    transform: translate(-50%, -50%) scale(var(--btn-scale, 1));
+    opacity: var(--btn-alpha, 1);
+    transition: opacity .12s linear;
+  }
+  #touch.editing {
+    background-image:
+      linear-gradient(to right, rgba(231,220,196,.08) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(231,220,196,.08) 1px, transparent 1px);
+    background-size: 10% 10%;
+    background-color: rgba(4,6,9,.58);
+  }
+  #touch.editing #stick,
+  #touch.editing #btnFire,
+  #touch.editing #btnAds,
+  #touch.editing #btnReload,
+  #touch.editing #btnCrouch,
+  #touch.editing #btnJump,
+  #touch.editing #btnUse,
+  #touch.editing #btnSprint {
+    border: 2px dashed #f2c14e;
+    box-shadow: 0 0 0 3px rgba(242,193,78,.14);
+    cursor: move;
+  }
+  #touch.editing #stickKnob { pointer-events: none; }
+  #touch.editing .btn-sel {
+    border-style: solid;
+    border-color: #fff !important;
+    box-shadow: 0 0 0 5px rgba(255,255,255,.24) !important;
+  }
+  #touch.editing #lookPad { pointer-events: none; }
+  #touch.editing [data-lb-label]::after {
+    content: attr(data-lb-label);
+    position: absolute; left: 50%; bottom: -19px; transform: translateX(-50%);
+    font-size: 10px; color: #f2c14e; white-space: nowrap;
+    text-shadow: 0 1px 3px #000; pointer-events: none;
+  }
+
+  #layoutBar {
+    position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom));
+    transform: translateX(-50%); z-index: 70; display: none;
+    align-items: center; gap: 10px; padding: 7px 13px; border-radius: 11px;
+    background: rgba(7,9,11,.95); border: 1px solid rgba(242,193,78,.42);
+    color: #e7dcc4; font-size: 11.5px; white-space: nowrap;
+    pointer-events: auto; max-width: calc(100vw - 16px); overflow-x: auto;
+  }
+  #layoutBar.on { display: flex; }
+  #layoutBar .lb-name { color: #f2c14e; font-weight: 900; min-width: 50px; }
+  #layoutBar label { display: flex; align-items: center; gap: 5px; opacity: .84; }
+  #layoutBar input[type=range] {
+    width: 70px; -webkit-appearance: none; appearance: none; height: 3px;
+    background: rgba(231,220,196,.3); border-radius: 3px; outline: none;
+  }
+  #layoutBar input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+    background: #f2c14e; border: 2px solid #0b1116;
+  }
+  #layoutBar button {
+    padding: 5px 10px; border-radius: 6px; font-size: 11px; cursor: pointer;
+    border: 1px solid rgba(231,220,196,.3); background: transparent; color: #e7dcc4;
+  }
+  #layoutBar button.primary { border-color: #f2c14e; color: #f2c14e; font-weight: 900; }
+  #layoutBar {
+    flex-direction: column; align-items: stretch; gap: 6px;
+    padding: 8px 12px; border-radius: 12px;
+  }
+  #layoutBar .lb-line { display: flex; align-items: center; gap: 9px; justify-content: center; }
+  #layoutBar .lb-name { min-width: 62px; text-align: center; }
+  #layoutBar button { padding: 5px 9px; font-size: 11px; }
+
+  #btnUse {
+    position: absolute;
+    width: min(74px, 17vh); height: min(74px, 17vh); border-radius: 50%;
+    border: 2px solid rgba(242,193,78,.75); background: rgba(92,66,22,.52);
+    color: #ffe6a8; font-weight: 900; font-size: min(13px, 2.7vh); line-height: 1.15;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    pointer-events: auto;
+  }
+  #btnUse small { font-size: .68em; opacity: .78; font-weight: 700; }
+  #btnUse.on { background: rgba(242,193,78,.55); color: #1a1206; }
+  #touch.editing #btnUse {
+    border: 2px dashed #f2c14e;
+    box-shadow: 0 0 0 3px rgba(242,193,78,.14);
+  }
+
+  /* 冲刺：手机上没有 Shift，"移动 + 冲刺"两根手指按不过来，所以单独一颗按钮 */
+  #btnSprint {
+    position: absolute;
+    width: min(70px, 16vh); height: min(70px, 16vh); border-radius: 50%;
+    border: 2px solid rgba(143,232,180,.7); background: rgba(24,72,52,.5);
+    color: #b8f2d2; font-weight: 900; font-size: min(13px, 2.7vh); line-height: 1.15;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    pointer-events: auto;
+  }
+  #btnSprint small { font-size: .68em; opacity: .78; font-weight: 700; }
+  #btnSprint.on { background: rgba(143,232,180,.55); color: #06231a; }
+  #touch.editing #btnSprint {
+    border: 2px dashed #f2c14e;
+    box-shadow: 0 0 0 3px rgba(242,193,78,.14);
+  }
+
+  #btnCrouch {
+    position: absolute;
+    width: min(62px, 15vh); height: min(62px, 15vh); border-radius: 50%;
+    border: 2px solid rgba(147,197,255,.6); background: rgba(40,70,110,.42);
+    color: #bcd8ff; font-weight: 900; font-size: min(12px, 2.6vh); line-height: 1.15;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    pointer-events: auto;
+  }
+  #btnCrouch small { font-size: .72em; opacity: .72; font-weight: 700; }
+  #btnCrouch.on { background: rgba(147,197,255,.42); color: #fff; }
+  #touch.editing #btnCrouch,
+  #touch.editing #btnJump {
+    border: 2px dashed #f2c14e;
+    box-shadow: 0 0 0 3px rgba(242,193,78,.14);
+  }
+
+  #btnJump {
+    position: absolute;
+    width: min(56px, 14vh); height: min(56px, 14vh); border-radius: 50%;
+    border: 2px solid rgba(167,220,255,.55); background: rgba(30,58,86,.42);
+    color: #cfe6ff; font-weight: 900; font-size: min(14px, 3vh);
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: auto;
+  }
+  #btnJump.on { background: rgba(167,220,255,.42); color: #fff; }
+  #touch.editing #btnJump {
+    border: 2px dashed #f2c14e;
+    box-shadow: 0 0 0 3px rgba(242,193,78,.14);
+  }
+  /* 滑块在触屏上要能拖动 */
+  #layoutBar input[type=range],
+  #settings input[type=range] {
+    touch-action: auto;
+    pointer-events: auto;
+  }
+  #layoutBar { touch-action: auto; }
+
+  /* ---------- 血量 / 敌人数 / 结算 ---------- */
+  #hpBar {
+    position: absolute; left: 22px; bottom: 96px;
+    width: 186px; height: 12px;
+    background: rgba(7, 9, 11, .62);
+    border: 1px solid rgba(231, 220, 196, .18);
+    border-radius: 2px; overflow: hidden;
+  }
+  #hpFill {
+    height: 100%; width: 100%; background: #5fd08a;
+    transition: width .12s linear, background .22s;
+  }
+  #hpText {
+    position: absolute; right: 6px; top: -17px;
+    font: 900 13px/1 ui-monospace, Consolas, monospace;
+    color: #e7dcc4; text-shadow: 0 1px 2px rgba(0, 0, 0, .9);
+  }
+  #hpBar em {
+    position: absolute; left: 5px; top: -15px;
+    font: 700 9px/1 system-ui, sans-serif; font-style: normal;
+    color: rgba(231, 220, 196, .5); letter-spacing: .12em;
+  }
+  body.hp-low #hpBar {
+    box-shadow: 0 0 0 1px rgba(224, 75, 58, .55), 0 0 12px rgba(224, 75, 58, .3);
+  }
+  #enemyCount {
+    position: absolute; left: 50%; top: 14px; transform: translateX(-50%);
+    font: 700 12px/1 system-ui, sans-serif;
+    color: rgba(231, 220, 196, .72); letter-spacing: .1em;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, .9);
+  }
+  /* 局内计时器：打一局就能直接说出"这局多久"，不用玩家自己掐表 */
+  #matchTime {
+    position: absolute; left: 50%; top: 32px; transform: translateX(-50%);
+    font: 700 13px/1 ui-monospace, Consolas, monospace;
+    color: rgba(242, 193, 78, .82); letter-spacing: .08em;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, .95);
+  }
+  /* 当前目标 + 方位（用户 2026-11-10："新手不知道奶阀/核心/撤离点是什么、在哪里"）
+     —— 一个短语 + 一个八方向箭头 + 直线距离，正好够"往哪走"，又不占画面。 */
+  #objLine {
+    position: absolute; left: 50%; top: 52px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 8px;
+    font: 700 12px/1 system-ui, sans-serif; letter-spacing: .1em;
+    color: rgba(180, 226, 240, .9);
+    background: rgba(8, 14, 20, .5); border: 1px solid rgba(120, 190, 220, .22);
+    border-radius: 999px; padding: 5px 12px;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, .9);
+    opacity: 0; transition: opacity .25s;
+    white-space: nowrap; pointer-events: none;
+  }
+  #objLine.on { opacity: 1; }
+  #objArrow {
+    font-size: 15px; line-height: 1; color: #f2c14e;
+    display: inline-block; transform-origin: 50% 50%;
+    transition: transform .18s linear;
+  }
+  #objDist { font-variant-numeric: tabular-nums; opacity: .72; font-weight: 600; }
+  #objLine.done { color: rgba(150, 240, 170, .92); border-color: rgba(120, 220, 150, .3); }
+  #endPanel {
+    position: absolute; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(6, 9, 12, .74);
+    backdrop-filter: blur(6px);
+    z-index: 30;
+    /* #hud 整层是 pointer-events:none（不然会挡住画布），
+       结算层必须自己收回来，否则「再来一局」的点击直接穿透到画布上 */
+    pointer-events: auto;
+  }
+  #endPanel.on { display: flex; }
+  .end-card {
+    min-width: 300px; padding: 26px 34px 24px;
+    background: rgba(10, 14, 18, .92);
+    border: 1px solid rgba(231, 220, 196, .2);
+    border-radius: 4px; text-align: center;
+  }
+  .end-title {
+    font: 900 26px/1.2 system-ui, sans-serif;
+    color: #e04b3a; letter-spacing: .06em;
+  }
+  #endPanel.win .end-title { color: #f2c14e; }
+  .end-sub {
+    margin-top: 8px; font: 500 13px/1.5 system-ui, sans-serif;
+    color: rgba(231, 220, 196, .68);
+  }
+  #btnRestart {
+    margin-top: 20px; padding: 10px 26px;
+    font: 700 14px/1 system-ui, sans-serif;
+    color: #0d1216; background: #f2c14e;
+    border: 0; border-radius: 3px; cursor: pointer;
+    pointer-events: auto;
+  }
+  #btnRestart:active { transform: translateY(1px); }
+</style>
+</head>
+<body>
+<div id="bootErr" role="alert"></div>
+<script>
+/* 启动兜底：任何脚本错误 / 资源 404 / 模块加载失败 / 9 秒还没初始化，都把原因显示出来。
+   这是普通脚本（不是 module），所以即使 main.js 挂了它也一定跑得到。 */
+(function () {
+  window.__bootFail = function (msg) {
+    var bar = document.getElementById('bootErr');
+    if (!bar) return;
+    bar.classList.add('on');
+    bar.innerHTML = '游戏没能启动：' + msg + '<br>点这条提示刷新页面。';
+    bar.onclick = function () { location.reload(); };
+  };
+  window.addEventListener('error', function (e) {
+    var t = e && (e.target || e.srcElement);
+    if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+      window.__bootFail('资源加载失败 ' + String(t.src || t.href || '').slice(-80));
+    } else if (e && e.message) {
+      window.__bootFail(String(e.message).slice(0, 160));
+    }
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    window.__bootFail('脚本异常 ' + String((r && r.message) || r || '未知').slice(0, 160));
+  });
+  setTimeout(function () {
+    if (!window.__NAIWA_FPS_DEBUG__) window.__bootFail('资源还没下载完（网络慢或中断）。');
+  }, 9000);
+})();
+</script>
+<div id="app">
+  <canvas id="game"></canvas>
+
+  <div id="hud">
+    <div id="crosshair">
+      <i class="up"></i><i class="down"></i><i class="left"></i><i class="right"></i><i class="dot"></i>
+    </div>
+    <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+    <div id="ammo"><span class="mag">30</span><span class="res">/ 180</span><div class="lbl">K-7 卡宾</div></div>
+    <div id="state"></div>
+    <div id="toast"></div>
+    <div id="vignette"></div>
+  <div id="dmgDir"><i></i></div>
+  <div id="pauseMask"><div class="t">已暂停</div><div class="s">点击继续</div></div>
+  <div id="ibox"><span class="lbl">按住 E</span><div class="track"><div id="ibar"></div></div></div>
+    <div id="enemyCount">敌人 3 · 第 1 波</div>
+    <div id="matchTime">0:00</div>
+    <div id="bigNotice"></div>
+    <div id="objLine"><span id="objArrow">▲</span><span id="objText"></span><span id="objDist"></span></div>
+    <div id="hpBar"><div id="hpFill"></div><span id="hpText">100</span><em>HP</em></div>
+    <div id="endPanel">
+      <div class="end-card">
+        <div class="end-title">封锁区已清理</div>
+        <div class="end-sub"></div>
+        <button id="btnRestart" type="button" class="primary">再来一局</button>
+      </div>
+    </div>
+
+    <div id="layoutBar">
+      <div class="lb-line">
+        <span class="lb-name" id="lbName">未选中</span>
+        <label>大小<input type="range" id="lbScale" min="70" max="150" step="5" value="100"></label>
+        <label>透明<input type="range" id="lbAlpha" min="30" max="100" step="5" value="90"></label>
+      </div>
+      <div class="lb-line">
+        <button type="button" id="lbVisible">隐藏此钮</button>
+        <button type="button" id="lbResetOne">重置此钮</button>
+        <button type="button" id="lbReset">全部重置</button>
+        <button type="button" id="lbDone" class="primary">完成</button>
+      </div>
+    </div>
+
+    <div id="touch">
+      <div id="lookPad"></div>
+      <div id="stick"><div id="stickKnob"></div></div>
+      <div id="btnFire">开火</div>
+      <div id="btnAds">开镜</div>
+      <div id="btnReload">换弹</div>
+      <div id="btnCrouch">蹲<br><small>滑铲</small></div>
+      <div id="btnUse">交互<br><small>按住</small></div>
+      <div id="btnJump">跳</div>
+      <div id="btnSprint">冲刺<br><small>按住</small></div>
+      <div id="btnSwap">切枪<br><small id="btnSwapName">K-7</small></div>
+    </div>
+  </div>
+
+  <div id="rotate">
+    <div class="ico">▭ →</div>
+    <div class="txt">把手机横过来</div>
+    <div class="sub">（可先竖屏点开始，再横过来）</div>
+  </div>
+
+  <button id="btnSettings" type="button" aria-label="设置">⚙</button>
+
+  <div id="panel">
+    <div class="panel-inner">
+      <div class="panel-head">
+        <h2>设置</h2>
+        <button id="btnClose" type="button">完成</button>
+      </div>
+
+      <div class="pgroup">
+        <div class="pgroup-title">视角</div>
+        <div class="prow"><span>灵敏度<i class="phint">越大越快</i></span><input type="range" id="sensRange" min="40" max="240" step="5"><b id="sensVal">1.00×</b></div>
+        <div class="prow"><span>开镜灵敏度<i class="phint">越小越稳</i></span><input type="range" id="adsRange" min="30" max="120" step="2"><b id="adsVal">0.62×</b></div>
+        <div class="prow"><span>视野 FOV<i class="phint">越大越广</i></span><input type="range" id="fovRange" min="50" max="110" step="1"><b id="fovVal">78°</b></div>
+        <div class="prow"><span>开镜方式</span>
+          <div class="seg" id="adsModeSeg">
+            <button type="button" data-mode="toggle">点一下开镜</button>
+            <button type="button" data-mode="hold">按住开镜</button>
+          </div>
+        </div>
+        <div class="prow"><span>冲刺方式</span>
+          <div class="seg" id="sprintModeSeg">
+            <button type="button" data-mode="hold">按住冲刺</button>
+            <button type="button" data-mode="toggle">点一下切换</button>
+          </div>
+        </div>        <div class="prow"><span>蹲下方式</span>
+          <div class="seg" id="crouchModeSeg">
+            <button type="button" data-mode="hold">按住蹲</button>
+            <button type="button" data-mode="toggle">点一下切换</button>
+          </div>
+        </div>
+        <div class="prow"><span>鼠标右键</span>
+          <div class="seg" id="rightClickSeg">
+            <button type="button" data-rc="0">允许开镜</button>
+            <button type="button" data-rc="1">完全禁用</button>
+          </div>
+        </div>        <div class="prow"><span>准星色调</span><i id="hueSwatch" class="swatch"></i><input type="range" id="hueRange" min="0" max="360" step="5"><b id="hueVal">42° 琥珀</b></div>
+        <div class="prow"><span>画质<i class="phint">手机选低</i></span>
+          <div class="seg" id="qualitySeg">
+            <button type="button" data-q="auto">自动</button>
+            <button type="button" data-q="high">高</button>
+            <button type="button" data-q="low">低</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <div class="pgroup-title">键位<span class="phint">点动作名 → 按新键</span></div>
+        <div id="bindList" class="bindlist"></div>
+      </div>
+
+      <div class="pgroup">
+        <div class="pgroup-title">界面布局<span class="phint">手机触屏按钮位置与大小</span></div>
+        <div class="prow">
+          <span>自定义</span>
+          <button type="button" id="btnLayoutEdit" class="segbtn">进入布局编辑</button>
+        </div>
+        <div class="prow"><span>快捷</span><button type="button" id="btnLayoutReset2" class="segbtn ghost">恢复默认布局</button></div>
+      </div>
+
+      <div class="panel-actions">
+        <button id="btnReset" type="button" class="ghost">恢复默认</button>
+      </div>
+      <div class="panel-foot">触摸板用户建议：开镜方式选「点一下开镜」，就不会和系统手势打架</div>
+    </div>
+  </div>
+
+  <div id="start">
+    <div class="brief">
+      <h1>奶站 · 守夜班</h1>
+      <p class="story">
+        凌晨 03:40，城郊乳品厂。你在交接班表上签完名，灌装线的灯就全灭了 ——
+        有人趁换班把配方罐搬空，奶蛙兵顺着三条通道涌进来。<br>
+        守住这一班，到天亮为止。
+      </p>
+      <ol class="obj">
+        <li><b>清场</b>六个波次，从南厅 → 罐区 → 两翼 → 装卸台依次压上来</li>
+        <li><b>取核心</b>配方核心在<b>中央双储罐之间的过道</b>里（地图正中偏北）</li>
+        <li><b>开两阀</b><b>西翼灌装线</b>和<b>东翼冷库</b>各一个奶阀，两个都要开</li>
+        <li><b>撤离</b>南门 A 口（出生点）或北端装卸台 B 口，站进光圈按住交互</li>
+      </ol>
+      <p class="keys">
+        <span class="key">W A S D</span> 移动 · <span class="key">鼠标</span> 转视角 · <span class="key">左键</span> 射击 ·
+        <span class="key">右键 / Q</span> 开镜 · <span class="key">R</span> 换弹 ·
+        <span class="key">1 / 2</span> 切枪 · <span class="key">E</span> 交互 · <span class="key">C</span> 蹲
+      </p>
+    </div>
+    <div class="picks">
+      <div class="pick">
+        <span class="pick-t">难度</span>
+        <div class="seg big" id="diffSeg">
+          <button type="button" data-diff="easy">新手</button>
+          <button type="button" data-diff="normal" class="on">标准</button>
+          <button type="button" data-diff="hard">老兵</button>
+        </div>
+      </div>
+      <div class="pick">
+        <span class="pick-t">主武器</span>
+        <div class="seg big" id="gunSeg">
+          <button type="button" data-gun="rifle" class="on">K-7 卡宾</button>
+          <button type="button" data-gun="pistol">P-9 手枪</button>
+        </div>
+      </div>
+      <p id="pickHint" class="pick-hint"></p>
+    </div>
+    <div class="go" id="startGo">开始值班</div>
+    <p id="startLoad" style="display:none;color:#f2c14e;opacity:.92;letter-spacing:.16em;font-size:.95em">装载中…</p>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "./lib/three.module.js" } }
+</script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
